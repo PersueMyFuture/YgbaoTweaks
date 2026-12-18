@@ -69,7 +69,12 @@ public class MainHook implements IXposedHookLoadPackage {
               }
             }
             var c = document.getElementById('lsp-hide-wm-cb');
-            if (c) { c.textContent = on ? '✓' : ''; c.setAttribute('aria-checked', on ? 'true' : 'false'); }
+            if (c) {
+              var want = on ? '✓' : '';
+              if (c.textContent !== want) c.textContent = want;
+              var aria = on ? 'true' : 'false';
+              if (c.getAttribute('aria-checked') !== aria) c.setAttribute('aria-checked', aria);
+            }
           }
           function ensureCheckbox(){
             var scan = document.querySelector('.van-nav-bar__right .van-icon-scan');
@@ -77,10 +82,10 @@ public class MainHook implements IXposedHookLoadPackage {
             var old = document.getElementById('lsp-hide-wm-cb');
             var sr = scan.getBoundingClientRect();
             if (old) {
-              old.style.left = (sr.left - 30) + 'px';
-              old.style.top = sr.top + 'px';
-              old.textContent = window.__lspHideWm ? '✓' : '';
-              old.setAttribute('aria-checked', window.__lspHideWm ? 'true' : 'false');
+              var want = window.__lspHideWm ? '✓' : '';
+              if (old.textContent !== want) old.textContent = want;
+              var aria = window.__lspHideWm ? 'true' : 'false';
+              if (old.getAttribute('aria-checked') !== aria) old.setAttribute('aria-checked', aria);
               return;
             }
             var cb = document.createElement('span');
@@ -93,8 +98,6 @@ public class MainHook implements IXposedHookLoadPackage {
               e.preventDefault(); e.stopPropagation();
               var on = !window.__lspHideWm;
               apply(on);
-              cb.textContent = on ? '✓' : '';
-              cb.setAttribute('aria-checked', on ? 'true' : 'false');
               try { if (window.__lspNative && window.__lspNative.setHide) window.__lspNative.setHide(on); } catch(e2) {}
             });
             scan.parentNode.insertBefore(cb, scan);
@@ -104,8 +107,6 @@ public class MainHook implements IXposedHookLoadPackage {
             ensureCheckbox();
           };
           window.__lspSetHide(on0);
-          var obs = new MutationObserver(function(){ ensureCheckbox(); apply(window.__lspHideWm); });
-          obs.observe(document.documentElement, {childList:true, subtree:true});
           setInterval(function(){ ensureCheckbox(); apply(window.__lspHideWm); }, 1500);
         })();
         """;
