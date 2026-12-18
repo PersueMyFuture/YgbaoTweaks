@@ -1,16 +1,23 @@
 package com.ygbao.xp;
 
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -21,31 +28,117 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 public class MainHook implements IXposedHookLoadPackage {
     private static final String TAG = "YgbaoHideWM";
     private static final String PKG = "cnpc.zyrf.zyygb";
+    private static final String PREFS = "ygbao_tweaks";
+    private static final String KEY_HIDE = "hide_watermark";
+    private static final String BRIDGE_NAME = "__lspNative";
+
     // uusafe 水印 Drawable / 暗色水印 SurfaceView
     private static final String WM_DRAWABLE = "com.uusafe.wrapper.model.s.d";
     private static final String WM_SURFACE = "com.uusafe.wrapper.model.s.c";
 
-    // 只隐藏带日期（姓名+工号+日期）的 H5 水印，保留“信息仅用于个人核对”等提示
-    private static final String JS =
-        "(function(){" +
-        "if(window.__lspHideWm)return;" +
-        "window.__lspHideWm=true;" +
-        "function hide(){" +
-        "try{var els=document.querySelectorAll('.water-mark-text-copy');" +
-        "for(var i=0;i<els.length;i++){var t=els[i].textContent||'';" +
-        "if(/\\d{4}-\\d{2}-\\d{2}/.test(t)||/\\d{6,}/.test(t)){els[i].style.setProperty('display','none','important');}}" +
-        "}catch(e){}}" +
-        "hide();" +
-        "setInterval(hide,300);" +
-        "try{new MutationObserver(hide).observe(document.documentElement,{childList:true,subtree:true,characterData:true});}catch(e){}" +
-        "})();";
+    private static volatile boolean hideEnabled = true;
+    private static final Set<View> foregroundViews = newSet();
+    private static final Set<View> surfaceWindows = newSet();
+    private static final Set<WebView> webViews = newSet();
+
+    private static final String JS = """
+        (function(){
+          var on0 = (window.__lspHideState !== false);
+          if (window.__lspSetHide) { window.__lspSetHide(on0); return; }
+          window.__lspHideWm = on0;
+          function marked(el){
+            var t = el.textContent || '';
+            return /\\d{4}-\\d{2}-\\d{2}/.test(t) || /\\d{6,}/.test(t);
+          }
+          function apply(on){
+            window.__lspHideWm = !!on;
+            var els = document.querySelectorAll('.water-mark-text-copy');
+            for (var i=0; i<els.length; i++) {
+              var el = els[i];
+              if (!marked(el)) continue;
+              if (on) {
+                if (el.getAttribute('data-lsp-display') === null) {
+                  el.setAttribute('data-lsp-display', el.style.display || '');
+                }
+                el.style.setProperty('display','none','important');
+              } else {
+                var d = el.getAttribute('data-lsp-display');
+                el.style.removeProperty('display');
+                if (d) el.style.display = d;
+                el.removeAttribute('data-lsp-display');
+              }
+            }
+            var c = document.getElementById('lsp-hide-wm-cb');
+            if (c) { c.textContent = on ? '✓' : ''; c.setAttribute('aria-checked', on ? 'true' : 'false'); }
+          }
+          function ensureCheckbox(){
+            var scan = document.querySelector('.van-nav-bar__right .van-icon-scan');
+            if (!scan) return;
+            var old = document.getElementById('lsp-hide-wm-cb');
+            var sr = scan.getBoundingClientRect();
+            if (old) {
+              old.style.left = (sr.left - 30) + 'px';
+              old.style.top = sr.top + 'px';
+              old.textContent = window.__lspHideWm ? '✓' : '';
+              old.setAttribute('aria-checked', window.__lspHideWm ? 'true' : 'false');
+              return;
+            }
+            var cb = document.createElement('span');
+            cb.id = 'lsp-hide-wm-cb';
+            cb.setAttribute('role', 'checkbox');
+            cb.setAttribute('aria-checked', window.__lspHideWm ? 'true' : 'false');
+            cb.textContent = window.__lspHideWm ? '✓' : '';
+            cb.style.cssText = 'width:22px !important;height:22px !important;margin:0 !important;padding:0 !important;position:fixed !important;left:' + (sr.left - 30) + 'px;top:' + sr.top + 'px;z-index:2147483647 !important;box-sizing:border-box !important;border:2px solid #ff7918 !important;border-radius:4px !important;background:#fff !important;color:#ff7918 !important;font-size:18px !important;line-height:18px !important;text-align:center !important;font-weight:bold !important;cursor:pointer !important;';
+            cb.addEventListener('click', function(e){
+              e.preventDefault(); e.stopPropagation();
+              var on = !window.__lspHideWm;
+              apply(on);
+              cb.textContent = on ? '✓' : '';
+              cb.setAttribute('aria-checked', on ? 'true' : 'false');
+              try { if (window.__lspNative && window.__lspNative.setHide) window.__lspNative.setHide(on); } catch(e2) {}
+            });
+            scan.parentNode.insertBefore(cb, scan);
+          }
+          window.__lspSetHide = function(on){
+            apply(on);
+            ensureCheckbox();
+          };
+          window.__lspSetHide(on0);
+          var obs = new MutationObserver(function(){ ensureCheckbox(); apply(window.__lspHideWm); });
+          obs.observe(document.documentElement, {childList:true, subtree:true});
+          setInterval(function(){ ensureCheckbox(); apply(window.__lspHideWm); }, 1500);
+        })();
+        """;
 
     private final Set<String> hookedClients = new HashSet<>();
+    private final Set<WebView> bridged = newSet();
+
+    @SuppressWarnings("unchecked")
+    private static <T> Set<T> newSet() {
+        return Collections.newSetFromMap(new WeakHashMap<T, Boolean>());
+    }
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
         if (!PKG.equals(lpparam.packageName)) return;
-        log("hooked package: " + lpparam.packageName);
+
+        // 读取上次开关状态
+        try {
+            XposedHelpers.findAndHookMethod("android.app.Application", lpparam.classLoader,
+                    "attach", Context.class, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            try {
+                                Context ctx = (Context) param.args[0];
+                                hideEnabled = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                                        .getBoolean(KEY_HIDE, true);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            log("application attach hook failed: " + t);
+        }
 
         hookNativeWatermark(lpparam);
         hookWebView(lpparam);
@@ -54,8 +147,7 @@ public class MainHook implements IXposedHookLoadPackage {
     /* ---------- App 层原生水印（uusafe） ---------- */
 
     private void hookNativeWatermark(final XC_LoadPackage.LoadPackageParam lpparam) {
-        // 1) 亮色水印：uusafe 把 com.uusafe.wrapper.model.s.d 设为窗口 DecorView 的 foreground。
-        //    拦截 View.onDrawForeground 即不再绘制该 Drawable，不影响其他 foreground。
+        // 1) 亮色水印：uusafe 把 com.uusafe.wrapper.model.s.d 设为窗口的 foreground。
         try {
             XposedHelpers.findAndHookMethod(View.class, "onDrawForeground", Canvas.class, new XC_MethodHook() {
                 @Override
@@ -64,19 +156,19 @@ public class MainHook implements IXposedHookLoadPackage {
                         View v = (View) param.thisObject;
                         Drawable fg = v.getForeground();
                         if (fg != null && WM_DRAWABLE.equals(fg.getClass().getName())) {
-                            param.setResult(null);
+                            foregroundViews.add(v);
+                            if (hideEnabled) param.setResult(null);
                         }
                     } catch (Throwable ignored) {
                     }
                 }
             });
-            log("hooked View.onDrawForeground");
         } catch (Throwable t) {
             log("onDrawForeground hook failed: " + t);
         }
 
         // 2) 暗色水印：uusafe 添加 class 为 s.c 的 SurfaceView 窗口（title = uu_wm）。
-        //    在 WindowManagerImpl.addView 跳过，避免误伤同名的应用锁窗口（i.j/i.a）。
+        //    保留窗口但按开关设置可见性，以便随时显示/隐藏。
         try {
             XposedHelpers.findAndHookMethod("android.view.WindowManagerImpl", lpparam.classLoader,
                     "addView", View.class, ViewGroup.LayoutParams.class, new XC_MethodHook() {
@@ -85,16 +177,34 @@ public class MainHook implements IXposedHookLoadPackage {
                             try {
                                 View v = (View) param.args[0];
                                 if (v != null && WM_SURFACE.equals(v.getClass().getName())) {
-                                    log("skip dark watermark window " + v.getClass().getName());
-                                    param.setResult(null);
+                                    surfaceWindows.add(v);
+                                    v.setVisibility(hideEnabled ? View.GONE : View.VISIBLE);
                                 }
                             } catch (Throwable ignored) {
                             }
                         }
                     });
-            log("hooked WindowManagerImpl.addView");
         } catch (Throwable t) {
             log("WindowManagerImpl.addView hook failed: " + t);
+        }
+
+        // 防止 uusafe 之后重新把暗色水印窗口设为可见
+        try {
+            XposedHelpers.findAndHookMethod(View.class, "setVisibility", int.class, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    try {
+                        View v = (View) param.thisObject;
+                        if (WM_SURFACE.equals(v.getClass().getName())) {
+                            surfaceWindows.add(v);
+                            if (hideEnabled) param.args[0] = View.GONE;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            log("setVisibility hook failed: " + t);
         }
     }
 
@@ -105,8 +215,7 @@ public class MainHook implements IXposedHookLoadPackage {
             XposedHelpers.findAndHookMethod(WebView.class, "loadUrl", String.class, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
-                    final WebView wv = (WebView) param.thisObject;
-                    injectDelayed(wv, 800, 2000, 4000, 8000);
+                    injectDelayed((WebView) param.thisObject, 800, 2000, 4000);
                 }
             });
         } catch (Throwable t) { log("loadUrl hook failed: " + t); }
@@ -115,8 +224,7 @@ public class MainHook implements IXposedHookLoadPackage {
             XposedHelpers.findAndHookMethod(WebView.class, "loadUrl", String.class, Map.class, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
-                    final WebView wv = (WebView) param.thisObject;
-                    injectDelayed(wv, 800, 2000, 4000, 8000);
+                    injectDelayed((WebView) param.thisObject, 800, 2000, 4000);
                 }
             });
         } catch (Throwable t) { log("loadUrl(Map) hook failed: " + t); }
@@ -126,8 +234,7 @@ public class MainHook implements IXposedHookLoadPackage {
                     String.class, String.class, String.class, String.class, String.class, new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
-                            final WebView wv = (WebView) param.thisObject;
-                            injectDelayed(wv, 300, 1000, 2500);
+                            injectDelayed((WebView) param.thisObject, 300, 1000, 2500);
                         }
                     });
         } catch (Throwable t) { log("loadDataWithBaseURL hook failed: " + t); }
@@ -151,8 +258,80 @@ public class MainHook implements IXposedHookLoadPackage {
                 }
             });
         } catch (Throwable t) { log("setWebViewClient hook failed: " + t); }
+    }
 
-        log("webview hooks installed");
+    private void injectDelayed(final WebView wv, final long... delays) {
+        if (wv == null) return;
+        webViews.add(wv);
+        wv.post(new Runnable() {
+            @Override
+            public void run() {
+                injectJS(wv);
+            }
+        });
+        for (long d : delays) {
+            if (d <= 0) continue;
+            wv.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    injectJS(wv);
+                }
+            }, d);
+        }
+    }
+
+    private void injectJS(final WebView wv) {
+        try {
+            webViews.add(wv);
+            if (bridged.add(wv)) {
+                try {
+                    wv.addJavascriptInterface(new HideBridge(wv.getContext()), BRIDGE_NAME);
+                } catch (Throwable ignored) {
+                }
+            }
+            wv.evaluateJavascript("window.__lspHideState=" + hideEnabled + ";" + JS, null);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static class HideBridge {
+        private final Context ctx;
+        HideBridge(Context ctx) {
+            this.ctx = ctx;
+        }
+        @JavascriptInterface
+        public void setHide(final boolean on) {
+            try {
+                new Handler(Looper.getMainLooper()).post(new Runnable() {
+                    @Override
+                    public void run() {
+                        applyHideEnabled(ctx, on);
+                    }
+                });
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void applyHideEnabled(Context ctx, boolean on) {
+        hideEnabled = on;
+        try {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .edit().putBoolean(KEY_HIDE, on).apply();
+        } catch (Throwable ignored) {
+        }
+        for (View v : new ArrayList<>(foregroundViews)) {
+            try { v.invalidate(); } catch (Throwable ignored) { }
+        }
+        for (View v : new ArrayList<>(surfaceWindows)) {
+            try { v.setVisibility(on ? View.GONE : View.VISIBLE); } catch (Throwable ignored) { }
+        }
+        for (WebView wv : new ArrayList<>(webViews)) {
+            try {
+                wv.evaluateJavascript("window.__lspSetHide && window.__lspSetHide(" + on + ")", null);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private void hookWebViewClientClass(Class<?> cls) {
@@ -160,8 +339,7 @@ public class MainHook implements IXposedHookLoadPackage {
             XposedHelpers.findAndHookMethod(cls, "onPageFinished", WebView.class, String.class, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
-                    WebView wv = (WebView) param.args[0];
-                    injectDelayed(wv, 0, 300, 1000);
+                    injectDelayed((WebView) param.args[0], 0, 300, 1000);
                 }
             });
         } catch (Throwable t) { log("onPageFinished hook failed: " + t); }
@@ -169,15 +347,13 @@ public class MainHook implements IXposedHookLoadPackage {
             XposedHelpers.findAndHookMethod(cls, "onPageStarted", WebView.class, String.class, Bitmap.class, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
-                    WebView wv = (WebView) param.args[0];
-                    injectDelayed(wv, 500, 1500, 3000);
+                    injectDelayed((WebView) param.args[0], 500, 1500, 3000);
                 }
             });
         } catch (Throwable t) { log("onPageStarted hook failed: " + t); }
     }
 
     private void hookConcreteClient(Class<?> c) {
-        // 找具体类声明的 onPageFinished / onPageStarted，跳过已 hook 的 WebViewClient
         for (Class<?> cur = c; cur != null && cur != WebViewClient.class && cur != Object.class; cur = cur.getSuperclass()) {
             try {
                 cur.getDeclaredMethod("onPageFinished", WebView.class, String.class);
@@ -186,11 +362,9 @@ public class MainHook implements IXposedHookLoadPackage {
                     XposedHelpers.findAndHookMethod(cur, "onPageFinished", WebView.class, String.class, new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
-                            WebView wv = (WebView) param.args[0];
-                            injectDelayed(wv, 0, 300, 1000);
+                            injectDelayed((WebView) param.args[0], 0, 300, 1000);
                         }
                     });
-                    log("hooked concrete " + key);
                 }
             } catch (NoSuchMethodException ignored) {
             } catch (Throwable t) { log("concrete onPageFinished hook failed: " + t); }
@@ -201,39 +375,12 @@ public class MainHook implements IXposedHookLoadPackage {
                     XposedHelpers.findAndHookMethod(cur, "onPageStarted", WebView.class, String.class, Bitmap.class, new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
-                            WebView wv = (WebView) param.args[0];
-                            injectDelayed(wv, 500, 1500, 3000);
+                            injectDelayed((WebView) param.args[0], 500, 1500, 3000);
                         }
                     });
-                    log("hooked concrete " + key);
                 }
             } catch (NoSuchMethodException ignored) {
             } catch (Throwable t) { log("concrete onPageStarted hook failed: " + t); }
-        }
-    }
-
-    private void injectDelayed(final WebView wv, final long... delays) {
-        if (wv == null) return;
-        wv.post(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    wv.evaluateJavascript(JS, null);
-                } catch (Throwable ignored) {
-                }
-            }
-        });
-        for (long d : delays) {
-            if (d <= 0) continue;
-            wv.postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        wv.evaluateJavascript(JS, null);
-                    } catch (Throwable ignored) {
-                    }
-                }
-            }, d);
         }
     }
 
