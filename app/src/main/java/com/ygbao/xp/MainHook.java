@@ -88,19 +88,25 @@ public class MainHook implements IXposedHookLoadPackage {
               if (old.getAttribute('aria-checked') !== aria) old.setAttribute('aria-checked', aria);
               return;
             }
+            var host = scan.parentElement;
+            if (!host) return;
+            if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
+            var hr = host.getBoundingClientRect();
+            var left = sr.left - hr.left - host.clientLeft - 30;
+            var top = sr.top - hr.top - host.clientTop;
             var cb = document.createElement('span');
             cb.id = 'lsp-hide-wm-cb';
             cb.setAttribute('role', 'checkbox');
             cb.setAttribute('aria-checked', window.__lspHideWm ? 'true' : 'false');
             cb.textContent = window.__lspHideWm ? '✓' : '';
-            cb.style.cssText = 'width:22px !important;height:22px !important;margin:0 !important;padding:0 !important;position:fixed !important;left:' + (sr.left - 30) + 'px;top:' + sr.top + 'px;z-index:2147483647 !important;box-sizing:border-box !important;border:2px solid #ff7918 !important;border-radius:4px !important;background:#fff !important;color:#ff7918 !important;font-size:18px !important;line-height:18px !important;text-align:center !important;font-weight:bold !important;cursor:pointer !important;';
+            cb.style.cssText = 'width:22px !important;height:22px !important;margin:0 !important;padding:0 !important;position:absolute !important;left:' + left + 'px;top:' + top + 'px;z-index:2147483647 !important;box-sizing:border-box !important;border:2px solid #ff7918 !important;border-radius:4px !important;background:transparent !important;color:#ff7918 !important;font-size:18px !important;line-height:18px !important;text-align:center !important;font-weight:bold !important;cursor:pointer !important;';
             cb.addEventListener('click', function(e){
               e.preventDefault(); e.stopPropagation();
               var on = !window.__lspHideWm;
               apply(on);
               try { if (window.__lspNative && window.__lspNative.setHide) window.__lspNative.setHide(on); } catch(e2) {}
             });
-            scan.parentNode.insertBefore(cb, scan);
+            host.insertBefore(cb, scan);
           }
           window.__lspSetHide = function(on){
             apply(on);
